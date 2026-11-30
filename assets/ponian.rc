@@ -1,8 +1,8 @@
 1 ICON "ponian.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,1,1,0
-PRODUCTVERSION 0,1,1,0
+FILEVERSION 0,2,0,0
+PRODUCTVERSION 0,2,0,0
 FILEOS 0x40004L
 FILETYPE 0x1L
 BEGIN
@@ -12,12 +12,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "kucingbebal"
       VALUE "FileDescription", "Ponian"
-      VALUE "FileVersion", "0.1.1"
+      VALUE "FileVersion", "0.2.0"
       VALUE "InternalName", "ponian"
       VALUE "LegalCopyright", "Copyright (c) 2026 kucingbebal"
       VALUE "OriginalFilename", "ponian.exe"
       VALUE "ProductName", "Ponian"
-      VALUE "ProductVersion", "0.1.1"
+      VALUE "ProductVersion", "0.2.0"
     END
   END
   BLOCK "VarFileInfo"

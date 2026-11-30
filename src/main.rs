@@ -1109,7 +1109,8 @@ fn sections() -> Vec<Section> {
         Item::Note("Sources are tried from top to bottom. Word-by-word lyrics are preferred and shown karaoke-style; line-by-line lyrics are used when no source has them. The song title, artist, album, and duration are sent to each source that is tried."),
     ];
     lyric_items.extend(lyrics::ordered().into_iter().map(|s| Item::Movable(s.flag, s.name, true, lyrics::move_source)));
-    lyric_items.push(Item::Text("Lyrics.Contact", "Contact email for lrc.red. It requires one in every request; without it, lrc.red is skipped.", false));
+    lyric_items.push(Item::Text("Lyrics.Contact", "Your email address (required for lrc.red lyrics)", false));
+    lyric_items.push(Item::Note("lrc.red only answers apps that include a contact email with each request. Enter yours above to turn the lrc.red source on; while this is empty, lrc.red is skipped and the other sources are still used. The address is sent to lrc.red only and is stored on this computer."));
     lyric_items.push(Item::Note("The source of the current lyrics is credited on the Music page; click it to open the source."));
     vec![
         Section {

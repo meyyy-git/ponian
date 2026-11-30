@@ -37,6 +37,19 @@ pub fn draw(app: &App, g: &Gfx, [l, t, r, _b]: R, buttons: &mut Vec<(R, Action)>
     } else {
         g.text("Nothing playing", &g.f.bold, [tx, top + 20.0, r, top + 40.0], WHITE);
     }
+    // kredit sumber lirik (beberapa sumber mewajibkannya); klik untuk membuka halaman sumber atau pengirimnya
+    if let Some(found) = m.lyrics.as_ref().filter(|_| m.session && app.lyrics_on) {
+        let label = format!("Lyrics \u{B7} {}", found.source);
+        let credit = [tx, top + 54.0, (tx + g.width(&label, &g.f.tiny) + 2.0).min(r), top + 68.0];
+        g.text(&label, &g.f.tiny, credit, GRAY);
+        buttons.push((credit, Action::LyricsCredit(false)));
+        if let Some((name, _)) = &found.by {
+            let by = format!("\u{B7} {name}");
+            let sender = [credit[2] + 3.0, top + 54.0, (credit[2] + g.width(&by, &g.f.tiny) + 5.0).min(r), top + 68.0];
+            g.text(&by, &g.f.tiny, sender, GRAY);
+            buttons.push((sender, Action::LyricsCredit(true)));
+        }
+    }
 
     // batang progres dengan waktu berjalan dan sisa waktu; klik untuk melompat
     let y = top + 85.0;

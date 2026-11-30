@@ -521,7 +521,9 @@ fn activate(hwnd: HWND, hit: Hit, r: R) {
                 None
             }
             (Hit::Move(i, dir), Item::Movable(.., mover)) => {
-                mover(i, dir);
+                // pemindah menerima urutan di antara item yang bisa digeser, bukan indeks di seluruh bagian
+                let first = ui.sections[ui.current].items.iter().position(|it| matches!(it, Item::Movable(..))).unwrap_or(0);
+                mover(i - first, dir);
                 ui.sections = SECTIONS.get()?();
                 changed();
                 None

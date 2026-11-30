@@ -2,7 +2,7 @@
 //! Semua panggilan yang bisa memblokir ada di sini supaya thread window tidak pernah macet.
 use crate::{
     WM_APP_MEDIA,
-    lyrics::{self, Line},
+    lyrics::{self, Found},
     volume,
 };
 use std::{
@@ -43,7 +43,7 @@ pub enum Msg {
     /// pindah ke pemutar berikutnya (saat lebih dari satu app memutar media)
     Source,
     Net,
-    Lyrics(String, Option<Arc<Vec<Line>>>),
+    Lyrics(String, Option<Arc<Found>>),
     AudioDevice,
 }
 
@@ -66,7 +66,7 @@ pub struct Media {
     pos_ms: i64,
     at: Option<Instant>,
     pub dur_ms: i64,
-    pub lyrics: Option<Arc<Vec<Line>>>,
+    pub lyrics: Option<Arc<Found>>,
     pub art: Option<Arc<Art>>,
     /// jumlah pemutar yang sedang terdaftar di Windows, dan nama pemutar yang ditampilkan
     pub sources: usize,
@@ -94,7 +94,7 @@ impl Media {
 
 pub static MEDIA: Mutex<Option<Media>> = Mutex::new(None);
 
-type Cache = HashMap<String, Option<Arc<Vec<Line>>>>;
+type Cache = HashMap<String, Option<Arc<Found>>>;
 
 pub fn spawn(hwnd: isize) -> Sender<Msg> {
     let (tx, rx) = mpsc::channel();
@@ -264,7 +264,8 @@ fn read(s: &Session, cache: &mut Cache, art: &mut (String, Option<Arc<Art>>), re
     // tanpa durasi berarti pemutar tidak melaporkan timeline, jadi lirik tidak bisa disinkronkan
     let dur_s = dur_ms / 1000;
     let lyrics = if dur_s > 0 && !title.is_empty() && crate::settings::flag("ShowLyrics", true) {
-        let key = format!("{title}\n{artist}\n{dur_s}");
+        // urutan dan pilihan sumber ikut dalam kunci: mengubahnya di Settings membuat lirik dicari ulang
+        let key = format!("{title}\n{artist}\n{dur_s}\n{}", lyrics::signature());
         match cache.get(&key) {
             Some(found) => found.clone(),
             None => {
@@ -273,9 +274,17 @@ fn read(s: &Session, cache: &mut Cache, art: &mut (String, Option<Arc<Art>>), re
                 }
                 cache.insert(key.clone(), None);
                 let (tx, title, artist) = (tx.clone(), title.clone(), artist.clone());
+                // album membantu sumber yang mencocokkan rekaman; pemutar yang tidak melaporkannya memberi teks kosong
+                let album = props.AlbumTitle().map(|a| a.to_string()).unwrap_or_default();
                 thread::spawn(move || {
-                    let lines = lyrics::fetch(&title, &artist, dur_s).map(Arc::new);
-                    let _ = tx.send(Msg::Lyrics(key, lines));
+                    // lirik per baris dikirim dulu supaya segera tampil; kalau kemudian ada sumber yang
+                    // berwaktu per kata, kirimannya menggantikan yang tadi
+                    let any = lyrics::fetch(&title, &artist, &album, dur_s, |found| {
+                        let _ = tx.send(Msg::Lyrics(key.clone(), Some(Arc::new(found))));
+                    });
+                    if !any {
+                        let _ = tx.send(Msg::Lyrics(key, None));
+                    }
                 });
                 None
             }

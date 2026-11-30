@@ -112,6 +112,9 @@ enum Motion {
     Still,
     /// gerakan kecil yang terus-menerus (ikon audio)
     Ambient,
+    /// sorotan karaoke: maju terus selama lagu berjalan, 30 kali per detik sudah halus dan beban CPU-nya
+    /// setengah dari menggambar di setiap penyegaran layar
+    Flowing,
     /// notch berubah ukuran, halaman berganti, atau baris lirik berganti
     Transition,
 }
@@ -146,6 +149,8 @@ pub enum Action {
     Seek { x0: f32, x1: f32 },
     Mute,
     LyricsToggle,
+    /// buka halaman kredit lirik: false = sumbernya, true = pengirim lirik
+    LyricsCredit(bool),
     OpenSettings,
     ShelfTab(u8),
     Page(usize),
@@ -231,6 +236,10 @@ pub struct App {
     lyric_since: Option<Instant>,
     /// lebar pill untuk baris lirik yang sedang tampil
     lyric_w: f32,
+    /// baris berwaktu per kata: tiap kata sebagai (mulai, selesai, posisi akhirnya dari awal teks), dan
+    /// lebar seluruh teks. Kosong untuk baris yang hanya berwaktu per baris.
+    lyric_marks: Vec<(i64, i64, f32)>,
+    lyric_text_w: f32,
     brightness_ready: bool,
     layout: (isize, isize),
     battery_band: u8,
@@ -448,6 +457,8 @@ impl App {
     fn motion(&self) -> Motion {
         if self.anim_start.is_some() || self.lyric_since.is_some() || self.slide.is_some() || self.dots_since.is_some() {
             Motion::Transition
+        } else if self.view == View::Compact && !self.lyric_marks.is_empty() && self.media.playing {
+            Motion::Flowing
         } else if self.media.session && self.media.playing && matches!(self.view, View::Idle | View::Expanded) {
             // ikon audio dan batang progres
             Motion::Ambient
@@ -460,24 +471,35 @@ impl App {
     /// transisi; lalu pasang timer tepat di awal baris berikutnya supaya pergantiannya tidak telat.
     fn sync_lyric(&mut self) {
         let m = &self.media;
-        let Some(lines) = m.lyrics.clone().filter(|_| m.session && m.playing) else {
+        let Some(found) = m.lyrics.clone().filter(|_| m.session && m.playing) else {
             let _ = unsafe { KillTimer(Some(self.hwnd), T_LYRIC) };
             (self.lyric_idx, self.lyric_since) = (None, None);
             self.lyric_cur.clear();
+            self.lyric_marks.clear();
             return;
         };
+        let lines = &found.lines;
         let pos = self.lyric_pos();
-        let mut idx = lyrics::active(&lines, pos);
+        let mut idx = lyrics::active(lines, pos);
         // laporan posisi dari pemutar bisa mundur sepersekian detik; jangan bolak-balik ke baris sebelumnya
         if let Some(shown) = self.lyric_idx
             && idx.map_or(0, |i| i + 1) == shown
-            && lines.get(shown).is_some_and(|l| l.0 - pos < 500)
+            && lines.get(shown).is_some_and(|l| l.at - pos < 500)
         {
             idx = Some(shown);
         }
         // jeda instrumental (baris kosong) menampilkan judul lagu
-        let text = idx.map(|i| lines[i].1.as_str()).filter(|s| !s.is_empty()).unwrap_or(&m.title).to_string();
-        if idx != self.lyric_idx || text != self.lyric_cur {
+        let line = idx.map(|i| &lines[i]).filter(|l| !l.text.is_empty());
+        let text = line.map_or(&m.title, |l| &l.text).to_string();
+        let changed = idx != self.lyric_idx || text != self.lyric_cur;
+        // waktu per kata bisa menyusul belakangan, saat sumber yang lebih baik menjawab untuk lagu yang sama
+        let words = line.map_or(&[][..], |l| &l.words);
+        if changed || words.len() != self.lyric_marks.len() {
+            // untuk sorotan karaoke: posisi akhir tiap kata dari awal teks, dan lebar seluruh teks
+            self.lyric_marks = words.iter().map(|&(start, end, upto)| (start, end, self.gfx.width(&text[..upto.min(text.len())], &self.gfx.f.cbold))).collect();
+            self.lyric_text_w = self.gfx.width(&text, &self.gfx.f.cbold);
+        }
+        if changed {
             self.lyric_idx = idx;
             // pill mengikuti panjang baris: 40 untuk ikon di kiri, 22 ruang kanan, 12 kelonggaran
             self.lyric_w = (self.gfx.width(&text, &self.gfx.f.cbold) + 74.0).clamp(LYRIC_W.0, LYRIC_W.1);
@@ -492,7 +514,7 @@ impl App {
             }
         }
         match lines.get(idx.map_or(0, |i| i + 1)) {
-            Some(next) => drop(unsafe { SetTimer(Some(self.hwnd), T_LYRIC, (next.0 - pos).clamp(15, 60_000) as u32, None) }),
+            Some(next) => drop(unsafe { SetTimer(Some(self.hwnd), T_LYRIC, (next.at - pos).clamp(15, 60_000) as u32, None) }),
             None => drop(unsafe { KillTimer(Some(self.hwnd), T_LYRIC) }),
         }
     }
@@ -555,7 +577,18 @@ impl App {
                     g.text(&self.lyric_prev, &g.f.cbold, [mid - half, -shift * e, mid + half, h - shift * e], WHITE);
                 }
                 g.alpha.set(k * e);
-                g.text(cur, &g.f.cbold, [l, shift * (1.0 - e), r, h + shift * (1.0 - e)], WHITE);
+                let rect = [l, shift * (1.0 - e), r, h + shift * (1.0 - e)];
+                if self.lyric_marks.is_empty() {
+                    g.text(cur, &g.f.cbold, rect, WHITE);
+                } else {
+                    // gaya karaoke: seluruh baris redup, lalu bagian yang sudah dinyanyikan digambar putih
+                    // di atasnya, dipotong tepat di posisi nyanyian saat ini
+                    g.text(cur, &g.f.cbold, rect, 0x7d7d85);
+                    let left = ((l + r - self.lyric_text_w) / 2.0).max(l);
+                    g.clip([left, -h, left + lyrics::sung(&self.lyric_marks, self.lyric_pos()), h * 2.0]);
+                    g.text(cur, &g.f.cbold, rect, WHITE);
+                    g.unclip();
+                }
                 g.alpha.set(k);
                 g.unclip();
             }
@@ -1069,6 +1102,15 @@ fn sections() -> Vec<Section> {
     // halaman dulu (indeksnya dipakai tombol naik/turun), keterangan di akhir
     let mut page_items: Vec<Item> = pages::ordered().into_iter().map(|p| Item::Movable(p.key(), p.title(), true, pages::move_page)).collect();
     page_items.push(Item::Note("Switches show or hide a page; the arrow buttons change its order in the notch."));
+    // sumber lirik dalam urutan pilihan user, diapit setelan lirik lainnya
+    let mut lyric_items = vec![
+        Item::Check("ShowLyrics", "Show lyrics", true),
+        Item::Choice("LyricOffset", "Show lyrics early", || opts(&["Off", "0.3 seconds", "0.6 seconds", "1 second"]), 0),
+        Item::Note("Sources are tried from top to bottom. Word-by-word lyrics are preferred and shown karaoke-style; line-by-line lyrics are used when no source has them. The song title, artist, album, and duration are sent to each source that is tried."),
+    ];
+    lyric_items.extend(lyrics::ordered().into_iter().map(|s| Item::Movable(s.flag, s.name, true, lyrics::move_source)));
+    lyric_items.push(Item::Text("Lyrics.Contact", "Contact email for lrc.red. It requires one in every request; without it, lrc.red is skipped.", false));
+    lyric_items.push(Item::Note("The source of the current lyrics is credited on the Music page; click it to open the source."));
     vec![
         Section {
             name: "General", icon: "\u{E713}",
@@ -1091,14 +1133,7 @@ fn sections() -> Vec<Section> {
                 ),
             ],
         },
-        Section {
-            name: "Music", icon: "\u{E8D6}",
-            items: vec![
-                Item::Check("ShowLyrics", "Show lyrics", true),
-                Item::Note("Lyrics come from LRCLIB (lrclib.net). The song title and artist are sent there."),
-                Item::Choice("LyricOffset", "Show lyrics early", || opts(&["Off", "0.3 seconds", "0.6 seconds", "1 second"]), 0),
-            ],
-        },
+        Section { name: "Lyrics", icon: "\u{E8D6}", items: lyric_items },
         Section { name: "Pages", icon: "\u{E7C3}", items: page_items },
         Section {
             name: "Timer", icon: "\u{E916}",
@@ -1195,8 +1230,8 @@ fn sections() -> Vec<Section> {
                 Item::Header("Ponian", concat!("Version ", env!("CARGO_PKG_VERSION"), " \u{B7} Made by kucingbebal")),
                 Item::Note("Ponian is a Dynamic Island\u{2013}style notch for Windows. It keeps music and synced lyrics, a timer, to-dos, a calendar with Indonesian holidays, prayer times, a file shelf, and system pop-ups in one small pill at the top of your screen."),
                 Item::Note("It is written in Rust and draws with Direct2D, so it stays light on memory and CPU."),
-                Item::Note("Data sources: lyrics from LRCLIB, weather from MET Norway, exchange rates from Frankfurter (European Central Bank), and holidays from Google\u{2019}s public holiday calendar."),
-                Item::Note("Only those lookups leave this computer: the song title and artist for lyrics, and your coordinates for weather. Tasks, shortcuts, clipboard history, and notifications stay here."),
+                Item::Note("Lyrics come from lrc.red, Better Lyrics (including its QQ Music and KuGou lookups), PaxSenix, LyricsPlus, Unison, and LRCLIB, in the order set under Lyrics. Weather is from MET Norway, exchange rates from Frankfurter (European Central Bank), and holidays from Google\u{2019}s public holiday calendar."),
+                Item::Note("Only those lookups leave this computer: the song title, artist, album, and duration for lyrics (PaxSenix lookups also query Apple\u{2019}s iTunes Search), and your coordinates for weather. Tasks, shortcuts, clipboard history, and notifications stay here."),
             ],
         },
     ]
@@ -1361,6 +1396,8 @@ fn main() -> Result<()> {
             lyric_prev: String::new(),
             lyric_since: None,
             lyric_w: LYRIC.0,
+            lyric_marks: Vec::new(),
+            lyric_text_w: 0.0,
             brightness_ready: false,
             layout: (0, 0),
             battery_band: 0,
@@ -1437,13 +1474,14 @@ fn main() -> Result<()> {
                     Sleep(10);
                 }
             } else {
-                // ikon audio cukup 20 kali per detik; di antaranya thread tidur sampai ada pesan
+                // ikon audio cukup 20 kali per detik, sorotan karaoke 30; di antaranya thread tidur sampai ada pesan
+                let every = if motion == Motion::Flowing { 33 } else { AMBIENT_MS };
                 let since = last_ambient.elapsed().as_millis() as u32;
-                if since >= AMBIENT_MS {
+                if since >= every {
                     last_ambient = Instant::now();
                     APP.with_borrow_mut(|a| a.as_mut().map(App::draw));
                 }
-                MsgWaitForMultipleObjects(None, false, AMBIENT_MS.saturating_sub(since).max(1), QS_ALLINPUT);
+                MsgWaitForMultipleObjects(None, false, every.saturating_sub(since).max(1), QS_ALLINPUT);
             }
         }
     }

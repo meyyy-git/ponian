@@ -44,13 +44,19 @@ fn split(url: &str) -> Option<(bool, &str, u16, String)> {
 
 /// Isi respons kalau statusnya 200; selain itu None.
 pub fn get(url: &str) -> Option<String> {
+    get_with(url, USER_AGENT, 8000)
+}
+
+/// Seperti `get`, dengan identitas sendiri dan batas waktu `wait_ms` untuk tiap tahap (sambung, kirim,
+/// terima). Dipakai sumber lirik: ada yang meminta identitas khusus, dan semuanya harus cepat menyerah.
+pub fn get_with(url: &str, agent: &str, wait_ms: i32) -> Option<String> {
     let (secure, host, port, path) = split(url)?;
     unsafe {
-        let session = Handle(WinHttpOpen(&HSTRING::from(USER_AGENT), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
+        let session = Handle(WinHttpOpen(&HSTRING::from(agent), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
         if session.0.is_null() {
             return None;
         }
-        let _ = WinHttpSetTimeouts(session.0, 5000, 5000, 8000, 8000);
+        let _ = WinHttpSetTimeouts(session.0, wait_ms.min(5000), wait_ms.min(5000), wait_ms, wait_ms);
         let connect = Handle(WinHttpConnect(session.0, &HSTRING::from(host), port, 0));
         if connect.0.is_null() {
             return None;

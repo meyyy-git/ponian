@@ -284,6 +284,15 @@ impl App {
                 settings::set_dword("ShowLyrics", self.lyrics_on as u32);
                 let _ = self.tx.send(Msg::Refresh);
             }
+            Action::LyricsCredit(sender) => {
+                // tautannya dirakit dari alamat tetap tiap sumber, jadi selalu halaman web sumber itu
+                if let Some(found) = &self.media.lyrics {
+                    let url = if sender { found.by.as_ref().map(|by| by.1.as_str()) } else { Some(found.link.as_str()) };
+                    if let Some(url) = url {
+                        shelf::open(url);
+                    }
+                }
+            }
             Action::OpenSettings => {
                 let _ = unsafe { PostMessageW(Some(self.hwnd), crate::WM_APP_OPEN_SETTINGS, WPARAM(0), LPARAM(0)) };
             }

@@ -50,6 +50,15 @@ pub fn get(url: &str) -> Option<String> {
 /// Seperti `get`, dengan identitas sendiri dan batas waktu `wait_ms` untuk tiap tahap (sambung, kirim,
 /// terima). Dipakai sumber lirik: ada yang meminta identitas khusus, dan semuanya harus cepat menyerah.
 pub fn get_with(url: &str, agent: &str, wait_ms: i32) -> Option<String> {
+    request(url, agent, wait_ms, None)
+}
+
+/// POST dengan isi JSON; selebihnya sama dengan `get_with`.
+pub fn post_json(url: &str, body: &str, agent: &str, wait_ms: i32) -> Option<String> {
+    request(url, agent, wait_ms, Some(body))
+}
+
+fn request(url: &str, agent: &str, wait_ms: i32, body: Option<&str>) -> Option<String> {
     let (secure, host, port, path) = split(url)?;
     unsafe {
         let session = Handle(WinHttpOpen(&HSTRING::from(agent), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
@@ -62,11 +71,18 @@ pub fn get_with(url: &str, agent: &str, wait_ms: i32) -> Option<String> {
             return None;
         }
         let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
-        let request = Handle(WinHttpOpenRequest(connect.0, w!("GET"), &HSTRING::from(path.as_str()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags));
+        let verb = if body.is_some() { w!("POST") } else { w!("GET") };
+        let request = Handle(WinHttpOpenRequest(connect.0, verb, &HSTRING::from(path.as_str()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags));
         if request.0.is_null() {
             return None;
         }
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).ok()?;
+        match body {
+            Some(body) => {
+                let header: Vec<u16> = "Content-Type: application/json".encode_utf16().collect();
+                WinHttpSendRequest(request.0, Some(&header), Some(body.as_ptr() as _), body.len() as u32, body.len() as u32, 0).ok()?;
+            }
+            None => WinHttpSendRequest(request.0, None, None, 0, 0, 0).ok()?,
+        }
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).ok()?;
         let (mut status, mut len) = (0u32, 4u32);
         WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut _ as _), &mut len, std::ptr::null_mut()).ok()?;

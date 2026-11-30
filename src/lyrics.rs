@@ -51,13 +51,14 @@ pub struct Source {
 }
 
 /// Urutan bawaan. Urutan pilihan user disimpan di setting "Lyrics.Order".
-pub const SOURCES: [Source; 8] = [
+pub const SOURCES: [Source; 9] = [
     Source { key: "lrcred", flag: "Lyrics.lrcred", name: "lrc.red", fetch: lrc_red },
     Source { key: "better", flag: "Lyrics.better", name: "Better Lyrics", fetch: better_lyrics },
     Source { key: "portato", flag: "Lyrics.portato", name: "Better Lyrics Portato (QQ Music)", fetch: portato },
     Source { key: "paxsenix", flag: "Lyrics.paxsenix", name: "PaxSenix (Apple Music)", fetch: paxsenix },
     Source { key: "lyricsplus", flag: "Lyrics.lyricsplus", name: "LyricsPlus", fetch: lyrics_plus },
     Source { key: "unison", flag: "Lyrics.unison", name: "Unison", fetch: unison },
+    Source { key: "ytmusic", flag: "Lyrics.ytmusic", name: "YouTube Music", fetch: youtube_music },
     Source { key: "kugou", flag: "Lyrics.kugou", name: "KuGou", fetch: kugou },
     Source { key: "lrclib", flag: "Lyrics.lrclib", name: "LRCLIB", fetch: lrclib },
 ];
@@ -500,6 +501,71 @@ fn unison(q: &Query) -> Option<Hit> {
     let link = text(&data, "videoId").map_or(BASE.to_string(), |id| format!("{BASE}/song/{id}"));
     let by = data.GetNamedObject(&HSTRING::from("submitter")).ok().and_then(|s| Some((text(&s, "displayName")?, format!("{BASE}/curator/{}", text(&s, "keyId")?))));
     Some((lines, link, by))
+}
+
+/// Nilai teks sesudah `"key":"` pertama di `src`.
+fn after<'a>(src: &'a str, key: &str) -> Option<&'a str> {
+    src.split_once(&format!("\"{key}\":\"")).and_then(|(_, v)| v.split('"').next())
+}
+
+/// Larik JSON milik `key`, dipotong utuh dari jawaban yang besar supaya tidak perlu mengurai semuanya.
+fn json_array<'a>(src: &'a str, key: &str) -> Option<&'a str> {
+    let start = src.find(&format!("\"{key}\":["))? + key.len() + 3;
+    let (mut depth, mut in_text, mut escaped) = (0i32, false, false);
+    for (i, c) in src[start..].char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if in_text => escaped = true,
+            '"' => in_text = !in_text,
+            '[' | '{' if !in_text => depth += 1,
+            ']' | '}' if !in_text => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&src[start..=start + i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// YouTube Music: lirik berwaktu per baris. Tidak ada API terbuka; yang dipakai adalah API internal
+/// aplikasinya, dan lirik berwaktu hanya dijawab untuk klien aplikasi Android.
+// shortcut: bergantung pada bentuk jawaban dan versi klien internal YouTube; kalau berubah, sumber ini
+// diam-diam tidak menemukan apa pun dan sumber berikutnya yang dipakai.
+fn youtube_music(q: &Query) -> Option<Hit> {
+    const WEB: &str = r#""context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20241106.01.00","hl":"en","gl":"US"}}"#;
+    const APP: &str = r#""context":{"client":{"clientName":"ANDROID_MUSIC","clientVersion":"7.21.50","androidSdkVersion":30,"hl":"en","gl":"US"}}"#;
+    const APP_AGENT: &str = "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 11) gzip";
+    let post = |path: &str, body: String, agent: &str| net::post_json(&format!("https://music.youtube.com/youtubei/v1/{path}?prettyPrint=false"), &body, agent, WAIT_MS * 2);
+    // tanda kutip dan garis miring terbalik di judul harus aman di dalam JSON
+    let term = format!("{} {}", q.artist, q.title).replace(['"', '\\'], " ");
+    // 1. cari lagunya (saringan "Songs"), pilih hasil yang durasinya cocok
+    let found = post("search", format!(r#"{{{WEB},"query":"{term}","params":"EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"}}"#), "Mozilla/5.0")?;
+    let id = found.split("musicResponsiveListItemRenderer").skip(1).find_map(|item| {
+        let near = item.split("\"text\":\"").skip(1).filter_map(|t| t.split('"').next()).filter_map(|t| {
+            let (m, s) = t.split_once(':')?;
+            Some(m.parse::<i64>().ok()? * 60 + s.parse::<i64>().ok()?)
+        });
+        near.into_iter().any(|d| (d - q.dur_s).abs() as f64 <= NEAR_S).then(|| after(item, "videoId")).flatten()
+    })?;
+    // 2. halaman pemutar lagu itu memuat ID tab liriknya
+    let watch = post("next", format!(r#"{{{WEB},"videoId":"{id}","isAudioOnly":true,"enablePersistentPlaylistPanel":true,"tunerSettingValue":"AUTOMIX_SETTING_NORMAL","playlistId":"RDAMVM{id}"}}"#), "Mozilla/5.0")?;
+    let tab = watch.split("\"browseId\":\"").skip(1).filter_map(|t| t.split('"').next()).find(|t| t.starts_with("MPLY"))?;
+    // 3. isi tab lirik: baris dengan waktu mulainya
+    let page = post("browse", format!(r#"{{{APP},"browseId":"{tab}"}}"#), APP_AGENT)?;
+    let rows = JsonArray::Parse(&HSTRING::from(json_array(&page, "timedLyricsData")?)).ok()?;
+    let lines = objects(&rows)
+        .iter()
+        .filter_map(|row| {
+            let at = text(&row.GetNamedObject(&HSTRING::from("cueRange")).ok()?, "startTimeMilliseconds")?.parse().ok()?;
+            // baris berisi not musik saja menandai jeda instrumental
+            let line = text(row, "lyricLine")?.trim_matches(|c: char| c == '\u{266A}' || c.is_whitespace()).to_string();
+            Some(Line { at, text: line, words: Vec::new() })
+        })
+        .collect();
+    Some((tidy(lines), format!("https://music.youtube.com/watch?v={id}"), None))
 }
 
 /// LRCLIB (https://lrclib.net/docs): cocokkan persis dulu, lalu pencarian bebas. Waktu per baris saja.
